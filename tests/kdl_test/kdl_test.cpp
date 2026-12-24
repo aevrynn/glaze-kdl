@@ -14,7 +14,8 @@
 #include "scratch_directory.hpp"
 #include "ut/ut.hpp"
 
-using namespace ut;
+using ut::expect;
+using ut::suite;
 
 struct endpoint
 {

@@ -834,6 +834,34 @@ namespace glz
          return false;
       }
 
+      // An absolute-form request-target split into the authority and the origin-form the server
+      // routes by.
+      struct absolute_form_target
+      {
+         std::string_view authority;
+         std::string_view path_and_query; // empty, a path ("/..."), or a query alone ("?...")
+      };
+
+      // Splits a request-target that is_valid_request_target accepted. Returns nullopt when the
+      // target is not in absolute-form (origin-form or asterisk-form).
+      inline std::optional<absolute_form_target> split_absolute_form(std::string_view target) noexcept
+      {
+         if (target.starts_with('/') || target == "*") {
+            return std::nullopt;
+         }
+         static constexpr std::string_view scheme_separator = "://";
+         const size_t scheme_end = target.find(scheme_separator);
+         if (scheme_end == std::string_view::npos) {
+            return std::nullopt;
+         }
+         target.remove_prefix(scheme_end + scheme_separator.size());
+         const size_t authority_end = target.find_first_of("/?");
+         if (authority_end == std::string_view::npos) {
+            return absolute_form_target{target, {}};
+         }
+         return absolute_form_target{target.substr(0, authority_end), target.substr(authority_end)};
+      }
+
       inline std::expected<detail::request_line, int> parse_request_line(std::string_view request_line)
       {
          static constexpr std::string_view http_version_prefix = "HTTP/";
@@ -1856,10 +1884,30 @@ namespace glz
          if (io_context && actual_threads > 0) {
             threads.reserve(actual_threads);
             for (size_t i = 0; i < actual_threads; ++i) {
-               threads.emplace_back([this] {
-                  io_context->run();
-                  // Don't report errors during shutdown
-               });
+               threads.emplace_back([this] { run_worker(); });
+            }
+         }
+      }
+
+      // Runs the io_context on a worker thread until it stops. The request pipeline and the
+      // WebSocket callbacks catch what they call, so this is the last line of defense: an
+      // exception that still escapes a completion handler (one posted by the application, or an
+      // allocation failure in connection setup) unwinds out of run(), and from a std::thread that
+      // is std::terminate. It is reported and run() resumes instead, which asio permits without a
+      // restart(). The handler that threw is abandoned, along with whatever operation it would
+      // have started next. With zero worker threads the application runs the io_context and owns
+      // this choice.
+      inline void run_worker()
+      {
+         for (;;) {
+            try {
+               io_context->run();
+               return;
+            }
+            catch (...) {
+               // Reported inside the catch, so the error handler can inspect std::current_exception().
+               // Not a cancellation code: handlers commonly filter those out as routine.
+               error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
             }
          }
       }
@@ -2104,9 +2152,24 @@ namespace glz
       }
 
       /**
-       * @brief Enable API inspection by exposing an OpenAPI 3.0 specification.
+       * @brief Describe the routes registered so far as an OpenAPI 3.1 document.
+       *
+       * Use this instead of enable_openapi_spec to change the document before serving it, or to write it to a file.
+       *
+       * @param title The title of the API.
+       * @param version The version of the API.
+       * @return The document, which glz::write_json writes.
+       */
+      open_api make_openapi(std::string_view title = "API Specification", std::string_view version = "1.0.0") const
+      {
+         return detail::make_openapi(root_router.normal_routes.routes, title, version);
+      }
+
+      /**
+       * @brief Enable API inspection by exposing an OpenAPI 3.1 specification.
        *
        * This provides a standard, machine-readable way for clients to discover the API.
+       * To change the document before it is served, use make_openapi.
        *
        * @param path The path to expose the OpenAPI JSON specification on.
        * @param title The title of the API.
@@ -2117,109 +2180,7 @@ namespace glz
                                        std::string_view title = "API Specification", std::string_view version = "1.0.0")
       {
          get(path, [this, title = std::string(title), version = std::string(version)](const request&, response& res) {
-            open_api spec{};
-            spec.info.title = title;
-            spec.info.version = version;
-
-            for (const auto& [route_path, method_handlers] : root_router.normal_routes.routes) {
-               // Convert router path /:param to OpenAPI path /{param}
-               std::string openapi_path = route_path;
-               size_t pos = 0;
-               while ((pos = openapi_path.find(':', pos)) != std::string::npos) {
-                  openapi_path.replace(pos, 1, "{");
-                  size_t end_pos = openapi_path.find('/', pos);
-                  if (end_pos == std::string::npos) {
-                     openapi_path.push_back('}');
-                  }
-                  else {
-                     openapi_path.insert(end_pos, "}");
-                  }
-               }
-
-               auto& path_item = spec.paths[openapi_path];
-
-               for (const auto& [method, route_entry] : method_handlers) {
-                  openapi_operation op;
-                  op.summary = route_entry.spec.description;
-                  if (!route_entry.spec.tags.empty()) {
-                     op.tags = route_entry.spec.tags;
-                  }
-                  op.operationId = std::string(to_string(method)) + route_path;
-                  op.responses["200"].description = "OK";
-
-                  // Add request body schema
-                  if (route_entry.spec.request_body_schema) {
-                     openapi_request_body req_body;
-                     req_body.required = true;
-                     if (auto schema_val = glz::read_json<glz::schema>(*route_entry.spec.request_body_schema)) {
-                        req_body.content["application/json"].schema = *schema_val;
-                     }
-                     op.requestBody = req_body;
-
-                     // Add schema to components
-                     if (!spec.components) spec.components.emplace();
-                     if (!spec.components->schemas) spec.components->schemas.emplace();
-                     if (auto schema_val = glz::read_json<glz::schema>(*route_entry.spec.request_body_schema)) {
-                        spec.components->schemas->operator[](*route_entry.spec.request_body_type_name) = *schema_val;
-                     }
-                  }
-
-                  // Add response schema
-                  if (route_entry.spec.response_schema) {
-                     openapi_response res_obj;
-                     res_obj.description = "Successful response";
-                     res_obj.content.emplace(); // Emplace the unordered_map
-                     if (auto schema_val = glz::read_json<glz::schema>(*route_entry.spec.response_schema)) {
-                        res_obj.content.value()["application/json"].schema = *schema_val;
-                     }
-                     op.responses["200"] = res_obj;
-
-                     // Add schema to components
-                     if (!spec.components) spec.components.emplace();
-                     if (!spec.components->schemas) spec.components->schemas.emplace();
-                     if (auto schema_val = glz::read_json<glz::schema>(*route_entry.spec.response_schema)) {
-                        spec.components->schemas->operator[](*route_entry.spec.response_type_name) = *schema_val;
-                     }
-                  }
-
-                  // Extract path parameters
-                  auto segments = http_router::split_path(route_path);
-                  for (const auto& segment : segments) {
-                     if (!segment.empty() && segment.front() == ':') {
-                        if (!op.parameters) op.parameters.emplace();
-                        auto& param = op.parameters->emplace_back();
-                        param.name = segment.substr(1);
-                        param.in = "path";
-                        param.required = true;
-                        if (auto it = route_entry.spec.constraints.find(param.name);
-                            it != route_entry.spec.constraints.end()) {
-                           param.description = it->second.description;
-                        }
-                     }
-                  }
-
-                  switch (method) {
-                  case http_method::GET:
-                     path_item.get = op;
-                     break;
-                  case http_method::POST:
-                     path_item.post = op;
-                     break;
-                  case http_method::PUT:
-                     path_item.put = op;
-                     break;
-                  case http_method::DELETE:
-                     path_item.del = op;
-                     break;
-                  case http_method::PATCH:
-                     path_item.patch = op;
-                     break;
-                  default:
-                     break;
-                  }
-               }
-            }
-            res.json(spec);
+            res.json(make_openapi(title, version));
          });
          return *this;
       }
@@ -2632,6 +2593,16 @@ namespace glz
       inline void do_accept()
       {
          acceptor->async_accept([this](std::error_code ec, asio::ip::tcp::socket socket) {
+            // Accept the next connection before setting this one up. Setup can throw (an
+            // allocation, the TLS stream's constructor); re-arming first means a failure there
+            // loses this connection only, never the accept loop.
+            {
+               std::lock_guard<std::mutex> lock(shutdown_mutex);
+               if (running) {
+                  do_accept();
+               }
+            }
+
             if (!ec) {
                asio::error_code endpoint_ec;
                auto remote_endpoint = socket.remote_endpoint(endpoint_ec);
@@ -2668,12 +2639,6 @@ namespace glz
             else if (running) {
                // Only report errors if we're still running (not shutting down)
                error_handler(ec, std::source_location::current());
-            }
-
-            // Continue accepting if still running
-            std::lock_guard<std::mutex> lock(shutdown_mutex);
-            if (running) {
-               do_accept();
             }
          });
       }
@@ -2722,11 +2687,11 @@ namespace glz
 
          // Check for pipelined data already in buffer
          if (conn->buf_len > 0) {
-            auto result = try_parse_request(conn);
+            auto result = parse_request(conn);
             if (result.status == parse_status::complete) {
                cancel_idle_timer(conn);
                conn->request_count++;
-               finish_request(conn, result);
+               serve_guarded(conn, [&] { finish_request(conn, result); });
                return;
             }
             else if (result.status == parse_status::error) {
@@ -2769,12 +2734,12 @@ namespace glz
                                    // dynamic_buffer grew read_buf; update buf_len to match
                                    conn->buf_len = conn->read_buf.size();
 
-                                   auto result = try_parse_request(conn);
+                                   auto result = parse_request(conn);
 
                                    if (result.status == parse_status::complete) {
                                       conn->request_count++;
 
-                                      finish_request(conn, result);
+                                      serve_guarded(conn, [&] { finish_request(conn, result); });
                                    }
                                    else if (result.status == parse_status::error) {
                                       // error response already sent by try_parse_request
@@ -2784,6 +2749,43 @@ namespace glz
                                       send_error_response_with_close(conn, 400, "Bad Request");
                                    }
                                 });
+      }
+
+      // Parses the buffered request. Parsing throws only when storing the request fails (an
+      // allocation, which header size limits keep from being the client's doing); the request is
+      // then answered with 500 and its connection closed, instead of the exception escaping the
+      // completion handler.
+      inline parse_result parse_request(const std::shared_ptr<connection_state>& conn)
+      {
+         try {
+            return try_parse_request(conn);
+         }
+         catch (...) {
+            error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
+            send_error_response_with_close(conn, 500, "Internal Server Error");
+            return parse_result{.status = parse_status::error};
+         }
+      }
+
+      // Runs one stage of serving a parsed request. Handlers, hooks and middleware have their own
+      // try blocks; this covers what runs outside them: route matching, which calls route
+      // constraint validators (user code that remote input reaches), WebSocket route matching,
+      // query parsing, and allocations. The request is answered with 500 and its connection
+      // closed, instead of the exception escaping the completion handler and leaving the client
+      // without a response. A connection already handed to a streaming or WebSocket handler has
+      // given its socket away (the moved-from socket reports closed), so no 500 is sent on it.
+      template <class Stage>
+      void serve_guarded(const std::shared_ptr<connection_state>& conn, Stage&& stage)
+      {
+         try {
+            stage();
+         }
+         catch (...) {
+            error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
+            if (conn->socket.lowest_layer().is_open()) {
+               send_error_response_with_close(conn, 500, "Internal Server Error");
+            }
+         }
       }
 
       // Single-pass HTTP request parser: scans data line by line, parsing semantics as it goes.
@@ -2811,8 +2813,31 @@ namespace glz
          }
 
          conn->request_.method = request_line->method;
-         conn->request_.target = request_line->target;
          result.is_http_11 = request_line->is_http11;
+
+         // RFC 9112 3.2.2: a server MUST accept the absolute-form. Routing, the handler's
+         // request.target, and every later lookup use the origin-form it carries, so a request
+         // reaches its route however it named it. An empty path is the root, except that an
+         // OPTIONS with neither path nor query asks about the server as a whole: RFC 9112 3.2.4
+         // has a proxy forward exactly that request as OPTIONS *, and 3.3 gives both forms the
+         // same target URI.
+         const auto absolute_form = detail::split_absolute_form(request_line->target);
+         if (absolute_form) {
+            const std::string_view origin = absolute_form->path_and_query;
+            if (origin.empty() && request_line->method == http_method::OPTIONS) {
+               conn->request_.target.assign(1, '*');
+            }
+            else if (origin.starts_with('/')) {
+               conn->request_.target = origin;
+            }
+            else {
+               conn->request_.target.assign(1, '/');
+               conn->request_.target.append(origin);
+            }
+         }
+         else {
+            conn->request_.target = request_line->target;
+         }
 
          // --- Parse headers line by line (single pass) ---
          size_t pos = request_line_end + 2;
@@ -2841,6 +2866,13 @@ namespace glz
                   result.status = parse_status::error;
                   send_error_response_with_close(conn, 400, "Bad Request");
                   return result;
+               }
+
+               // RFC 9112 3.2.2: for an absolute-form target the server MUST ignore the
+               // received Host field and use the target's host information instead. The Host
+               // field was still validated above, as RFC 9112 3.2 requires of every request.
+               if (absolute_form) {
+                  headers.set("Host", std::string(absolute_form->authority));
                }
 
                result.headers_end = pos + 2;
@@ -2935,11 +2967,6 @@ namespace glz
          bool should_keep_alive = determine_keep_alive(headers, result.is_http_11, conn);
          conn->should_close = !should_keep_alive;
 
-         if (is_websocket_upgrade(headers)) {
-            handle_websocket_upgrade_with_conn(std::move(conn));
-            return;
-         }
-
          // Chunked request bodies are unsupported, so a request that carries
          // Transfer-Encoding cannot be framed by Content-Length. Treating it as a
          // zero-length body leaves the encoded payload in the buffer, where the
@@ -2961,6 +2988,17 @@ namespace glz
             }
          }
 
+         // The handshake is a GET (RFC 6455 4.1), and the socket goes to the WebSocket reader without a
+         // body being consumed, so any body here would be read as the session's opening frames.
+         if (is_websocket_upgrade(headers)) {
+            if (conn->request_.method != http_method::GET || content_length > 0) {
+               send_error_response_with_close(conn, 400, "Bad Request");
+               return;
+            }
+            handle_websocket_upgrade_with_conn(std::move(conn));
+            return;
+         }
+
          // Reject oversized request bodies before allocating memory
          if (conn_config_.max_request_body_size > 0 && content_length > conn_config_.max_request_body_size) {
             send_error_response_with_close(conn, 413, "Payload Too Large");
@@ -2972,7 +3010,20 @@ namespace glz
          const size_t available_body = conn->buf_len - body_offset;
 
          if (content_length > 0) {
-            conn->request_.body.resize(content_length);
+            // With the body limit disabled, Content-Length alone sizes this allocation. A length
+            // no allocation can satisfy is the client's request being too large, not a server
+            // fault, and must not escape the completion handler.
+            try {
+               conn->request_.body.resize(content_length);
+            }
+            catch (const std::length_error&) {
+               send_error_response_with_close(conn, 413, "Payload Too Large");
+               return;
+            }
+            catch (const std::bad_alloc&) {
+               send_error_response_with_close(conn, 413, "Payload Too Large");
+               return;
+            }
             const size_t initial_body_size = (std::min)(content_length, available_body);
             if (initial_body_size > 0) {
                std::memcpy(conn->request_.body.data(), &conn->read_buf[body_offset], initial_body_size);
@@ -2988,7 +3039,7 @@ namespace glz
                                       error_handler(ec, std::source_location::current());
                                       return;
                                    }
-                                   process_full_request_with_conn(conn);
+                                   serve_guarded(conn, [&] { process_full_request_with_conn(conn); });
                                 });
             }
             else {
@@ -3047,14 +3098,19 @@ namespace glz
 
          const http_method method = request.method;
 
+         // An asterisk-form request (OPTIONS *, RFC 9112 3.2.4) asks about the server as a whole
+         // rather than a resource, so no route answers it; respond_unrouted_with_conn does.
+         const bool asterisk_form = request.target == "*";
+
          // Check for a streaming handler first. Streaming routes share the same
          // radix-tree matcher as normal routes, so they support ":param" paths.
-         if (dispatch_streaming_route_with_conn(conn, method)) {
+         if (!asterisk_form && dispatch_streaming_route_with_conn(conn, method)) {
             return;
          }
 
          // Find a matching route
-         auto [handle, params] = root_router.match(method, request.path);
+         using route_match = decltype(root_router.match(method, request.path));
+         auto [handle, params] = asterisk_form ? route_match{} : root_router.match(method, request.path);
 
          // RFC 9110 9.3.2: HEAD is GET without the content, and a server that answers GET
          // answers HEAD too. A HEAD with no route of its own runs the GET route, normal or
@@ -3079,7 +3135,7 @@ namespace glz
                hook(request, response);
             }
          }
-         catch (const std::exception&) {
+         catch (...) {
             error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
             send_error_response_with_close(conn, 500, "Internal Server Error");
             return;
@@ -3112,7 +3168,7 @@ namespace glz
             run_response_hooks(request, response);
             send_response_with_conn(conn, response);
          }
-         catch (const std::exception&) {
+         catch (...) {
             error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
             send_error_response_with_close(conn, 500, "Internal Server Error");
          }
@@ -3142,7 +3198,7 @@ namespace glz
                middleware(request, response);
             }
          }
-         catch (const std::exception&) {
+         catch (...) {
             error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
             send_error_response_with_close(conn, 500, "Internal Server Error");
             return false;
@@ -3179,7 +3235,8 @@ namespace glz
       }
 
       // Answers a request that no route handles: 404 for a path with no routes, 405 for a
-      // method the path has no route for, the automatic CORS preflight for OPTIONS, and 426
+      // method the path has no route for, the automatic CORS preflight for OPTIONS, the
+      // server-wide Allow list for OPTIONS *, and 426
       // for a plain GET to a WebSocket route. The server builds its response where a route's
       // handler would run, after middleware and before response hooks, so headers they add
       // (CORS, request IDs) reach these responses too, as do any set by request hooks, and
@@ -3191,8 +3248,12 @@ namespace glz
          response& response = conn->response_;
          const http_method method = request.method;
 
-         auto [allowed, first_params] = root_router.allowed_methods(request.path);
-         if (!allowed.empty()) {
+         // OPTIONS * (RFC 9110 9.3.7) asks what the server as a whole supports: every method
+         // some route answers, plus OPTIONS, which the server answers here even with no routes.
+         const bool asterisk_form = request.target == "*";
+         auto [allowed, first_params] = asterisk_form ? target_methods{root_router.registered_methods(), {}}
+                                                      : root_router.allowed_methods(request.path);
+         if (!allowed.empty() || asterisk_form) {
             // A HEAD runs the GET route (see process_full_request_with_conn), and the
             // server answers OPTIONS itself for any routed path.
             if (allowed.contains(http_method::GET)) {
@@ -3234,7 +3295,7 @@ namespace glz
                set_error_response(response, 405, "Method Not Allowed").header("Allow", allowed.to_string());
             }
          }
-         catch (const std::exception&) {
+         catch (...) {
             error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
             send_error_response_with_close(conn, 500, "Internal Server Error");
             return;
@@ -3270,7 +3331,7 @@ namespace glz
             try {
                hook(request, response);
             }
-            catch (const std::exception&) {
+            catch (...) {
                error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
             }
          }
@@ -3547,7 +3608,7 @@ namespace glz
             // Call the streaming handler
             handler(conn->request_, stream_res);
          }
-         catch (const std::exception&) {
+         catch (...) {
             // If handler throws immediately, try to send an error response.
             if (!stream_conn->is_headers_sent()) {
                stream_conn->send_headers(500, {{"Content-Type", "text/plain"}});
@@ -3622,7 +3683,7 @@ namespace glz
                                            }
                                         });
                }
-               catch (const std::exception&) {
+               catch (...) {
                   conn->close();
                }
             }
