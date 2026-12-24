@@ -1201,11 +1201,9 @@ namespace glz
          // Strategy 1: Dense sequential (most common case)
          constexpr bool is_sequential = [&]() {
             if (range + 1 != N) return false;
-            std::array<bool, N> seen{};
-            for (const auto v : vals) {
-               const auto idx = key_distance(v, min_val);
-               if (idx >= N || seen[idx]) return false;
-               seen[idx] = true;
+            // Direct and offset lookup use the distance itself as the metadata index.
+            for (size_t i = 0; i < N; ++i) {
+               if (key_distance(vals[i], min_val) != i) return false;
             }
             return true;
          }();
@@ -1244,7 +1242,7 @@ namespace glz
                return int_keys_info_t<N, 0>{.type = int_hash_type::direct};
             }
             else {
-               return int_keys_info_t<N, 0>{.type = int_hash_type::offset, .min_value = min_val};
+               return int_keys_info_t<N, 0>{.type = int_hash_type::offset, .min_value = static_cast<int64_t>(min_val)};
             }
          }
          else if constexpr (power_of_two_info.first) {
@@ -1261,8 +1259,10 @@ namespace glz
          }
          else if constexpr (range < sparse_threshold) {
             // Strategy 3: Small range → sparse lookup table
-            int_keys_info_t<N, sparse_threshold> info{
-               .type = int_hash_type::small_range, .min_value = min_val, .max_value = max_val, .table_size = range + 1};
+            int_keys_info_t<N, sparse_threshold> info{.type = int_hash_type::small_range,
+                                                      .min_value = static_cast<int64_t>(min_val),
+                                                      .max_value = static_cast<int64_t>(max_val),
+                                                      .table_size = range + 1};
             info.table.fill(static_cast<bucket_value_t<N>>(N));
 
             for (size_t i = 0; i < N; ++i) {

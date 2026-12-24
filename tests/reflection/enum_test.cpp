@@ -8,6 +8,36 @@
 
 using namespace ut;
 
+enum class Reordered { first, second, third };
+template <>
+struct glz::meta<Reordered>
+{
+   using enum Reordered;
+   static constexpr auto value = enumerate(third, first, second);
+};
+static_assert(glz::get_enum_name(Reordered::first) == "first");
+static_assert(glz::get_enum_name(Reordered::third) == "third");
+
+enum class HighOffset : uint64_t { a = UINT64_MAX - 2, b, c };
+template <>
+struct glz::meta<HighOffset>
+{
+   using enum HighOffset;
+   static constexpr auto value = enumerate(a, b, c);
+};
+static_assert(glz::get_enum_name(HighOffset::c) == "c");
+static_assert(glz::get_enum_name(static_cast<HighOffset>(0)).empty());
+
+enum class HighSparse : uint64_t { a = UINT64_MAX - 8, b = UINT64_MAX - 2, c = UINT64_MAX };
+template <>
+struct glz::meta<HighSparse>
+{
+   using enum HighSparse;
+   static constexpr auto value = enumerate(a, b, c);
+};
+static_assert(glz::get_enum_name(HighSparse::b) == "b");
+static_assert(glz::get_enum_name(static_cast<HighSparse>(UINT64_MAX - 1)).empty());
+
 // ============================================================================
 // Sparse enum tests (Issues #2246 and #2262)
 // ============================================================================
