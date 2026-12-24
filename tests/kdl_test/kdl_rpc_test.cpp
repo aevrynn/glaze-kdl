@@ -61,8 +61,8 @@ suite rpc_tests = [] {
       expect(nested && glz::kdl::read_at<int>(*nested, "/reply/result").value_or(0) == 8);
       expect(!rpc.call("maybe value=42"));
       const auto calls = service.calls;
-      for (auto bad :
-           {"sum 1", "sum 1 2 3", "sum 1 x=2", "sum x=1 x=2 y=3", "sum 1 2\nbad #invalid", "ping;ping", "missing"})
+      for (auto bad : {"sum 1", "sum 1 2 3", "sum 1 x=2", "sum x=1 x=2 y=3", "sum 1 2\nbad #invalid", "ping;ping",
+                       "ping 1", "ping { extra 1 }", "sum { extra 1 }", "missing"})
          expect(!rpc.call(bad));
       expect(service.calls == calls);
       expect(bool(rpc.call("ping")) && service.calls == calls + 1);

@@ -85,37 +85,35 @@ namespace glz::kdl::detail
             target.resize(0);
       }
 
-      template <class T, class Read, class Skip>
-      void field(T& target, read_state<T>& state, std::string_view key, Read&& read, Skip&& skip)
+      // Property values have already been consumed by parser::body. Only nodes need a skip.
+      template <bool IsNode, class T, class Read>
+      void field(T& target, read_state<T>& state, std::string_view key, Read&& read)
       {
          if constexpr (string_map<T>)
             read(target[std::string{key}]);
          else {
-            bool found{};
             constexpr auto N = reflect<T>::size;
-            if constexpr (N > 0) {
-               constexpr auto& hash = hash_info<T>;
-               const auto index =
-                  decode_hash_with_size<KDL, T, hash, hash.type>::op(key.data(), key.data() + key.size(), key.size());
-               if (index < N) {
-                  visit<N>(
-                     [&]<size_t I>() {
-                        if (key != std::string_view{get<I>(reflect<T>::keys)}) return;
-                        found = true;
-                        state.seen[I] = true;
-                        if constexpr (skipped_by_meta<T, I, operation::parse>)
-                           skip();
-                        else
-                           read(member<I>(target));
-                     },
-                     index);
-               }
+            const auto index = key_candidate<T>(key);
+            bool found{};
+            if (index < N) {
+               visit<N>(
+                  [&]<size_t I>() {
+                     if (reflect<T>::keys[I] != key) return;
+                     found = true;
+                     if constexpr (Opts.error_on_missing_keys) state.seen[I] = true;
+                     if constexpr (skipped_by_meta<T, I, operation::parse>) {
+                        if constexpr (IsNode) p.skip_body();
+                     }
+                     else
+                        read(member<I>(target));
+                  },
+                  index);
             }
             if (!found) {
                if constexpr (Opts.error_on_unknown_keys)
                   p.fail(error_code::unknown_key);
-               else
-                  skip();
+               else if constexpr (IsNode)
+                  p.skip_body();
             }
          }
       }
@@ -134,9 +132,7 @@ namespace glz::kdl::detail
          else
             p.nodes_each(
                [&](std::string_view name, const auto& annotation) {
-                  field(
-                     target, state, name, [&](auto&& member) { node(member, name, annotation); },
-                     [&] { p.skip_body(); });
+                  field<true>(target, state, name, [&](auto&& member) { node(member, name, annotation); });
                },
                child);
       }
@@ -214,9 +210,8 @@ namespace glz::kdl::detail
                p.fail(error_code::exceeded_static_array_size);
                return;
             }
-            for_each<position_count<T>>([&]<size_t I>() {
-               if (I == state.count) read_scalar<Opts>(position<I>(target), v, p.ctx, source);
-            });
+            visit<position_count<T>>([&]<size_t I>() { read_scalar<Opts>(position<I>(target), v, p.ctx, source); },
+                                     state.count);
             ++state.count;
          }
          else if constexpr (custom_read<T>) {
@@ -265,28 +260,25 @@ namespace glz::kdl::detail
          else if constexpr (custom_read<T>)
             p.fail();
          else if constexpr (object<T> || string_map<T>) {
-            field(
-               target, state, key,
-               [&](auto&& x) {
-                  using M = std::remove_reference_t<decltype(x)>;
-                  if constexpr (always_skipped<M>)
-                     return;
-                  else if constexpr (std::is_const_v<M>) {
-                     if constexpr (check_error_on_const_read(Opts)) p.fail(error_code::attempt_const_read);
+            field<false>(target, state, key, [&](auto&& x) {
+               using M = std::remove_reference_t<decltype(x)>;
+               if constexpr (always_skipped<M>)
+                  return;
+               else if constexpr (std::is_const_v<M>) {
+                  if constexpr (check_error_on_const_read(Opts)) p.fail(error_code::attempt_const_read);
+               }
+               else {
+                  if constexpr (glaze_value_t<M> || is_specialization_v<M, custom_t>) {
+                     read_scalar<Opts>(x, v, p.ctx, source);
                   }
                   else {
-                     if constexpr (glaze_value_t<M> || is_specialization_v<M, custom_t>) {
-                        read_scalar<Opts>(x, v, p.ctx, source);
-                     }
-                     else {
-                        read_state<M> member_state;
-                        prepare(x);
-                        argument(x, member_state, v, source);
-                        if (!bool(p.ctx.error)) finish(x, member_state);
-                     }
+                     read_state<M> member_state;
+                     prepare(x);
+                     argument(x, member_state, v, source);
+                     if (!bool(p.ctx.error)) finish(x, member_state);
                   }
-               },
-               [] {});
+               }
+            });
          }
          else
             p.fail();
@@ -348,10 +340,14 @@ namespace glz::kdl::detail
             if (state.count != 1) p.fail();
          }
          else if constexpr (object<T> && Opts.error_on_missing_keys) {
-            for_each<reflect<T>::size>([&]<size_t I>() {
+            for_each_short_circuit<reflect<T>::size>([&]<size_t I>() {
                if constexpr (required_fields<T, Opts>()[I]) {
-                  if (!state.seen[I]) p.fail(error_code::missing_key);
+                  if (!state.seen[I]) {
+                     p.fail(error_code::missing_key);
+                     return true;
+                  }
                }
+               return false;
             });
          }
          else if constexpr (sequence<T>) {
@@ -516,27 +512,22 @@ namespace glz::kdl::detail
             p.fail(error_code::invalid_variant_object);
             return;
          }
-         if (annotation) {
-            if (id && *id != *annotation) {
-               p.fail(error_code::no_matching_variant_type);
-               return;
-            }
-            id = annotation;
+         if ((!annotation && !id) || (annotation && id && *id != *annotation)) {
+            p.fail(error_code::no_matching_variant_type);
+            return;
          }
-         bool matched{};
-         for_each<std::variant_size_v<T>>([&]<size_t I>() {
-            if (matched || !id || *id != std::string_view{ids_v<T>[I]}) return;
-            matched = true;
+         const bool matched = select_variant<T>(annotation ? annotation : id, [&]<size_t I>() {
             if (target.index() != I) {
                using A = std::variant_alternative_t<I, T>;
                if constexpr (std::is_default_constructible_v<A>)
                   target.template emplace<I>();
                else {
                   p.fail(error_code::invalid_variant_object);
-                  return;
+                  return true;
                }
             }
             node(std::get<I>(target), name, annotation, discriminator_key<T>);
+            return true;
          });
          if (!matched) p.fail(error_code::no_matching_variant_type);
       }

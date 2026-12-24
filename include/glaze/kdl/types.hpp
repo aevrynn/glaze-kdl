@@ -58,9 +58,9 @@ namespace glz::kdl::detail
    {
       using V = std::remove_cvref_t<T>;
       if constexpr (reflectable<V>)
-         return get<I>(to_tie(obj));
+         return reflected_element<V, I>(to_tie(obj));
       else
-         return get_member(obj, get<I>(reflect<V>::values));
+         return get_member(obj, reflected_element<V, I>(nullptr));
    }
 
    template <class T>
@@ -75,35 +75,50 @@ namespace glz::kdl::detail
       std::same_as<T, std::string_view> || filesystem_path<T> || is_duration<T> || is_time_point<T> ||
       is_year_month_day<T> || is_specialization_v<T, epoch_time> || std::same_as<T, value>;
 
+   // The hash only selects a candidate. Callers must check the full spelling.
    template <class T>
-   struct serialized_type
+   size_t key_candidate(std::string_view key)
    {
-      using type = T;
-   };
+      if constexpr (reflect<T>::size == 0)
+         return 0;
+      else {
+         constexpr auto& hash = hash_info<T>;
+         if constexpr (hash.type == hash_type::invalid) {
+            constexpr auto& keys = reflect<T>::keys;
+            return size_t(std::find(keys.begin(), keys.end(), key) - keys.begin());
+         }
+         else
+            return decode_hash_with_size<KDL, T, hash, hash.type>::op(key.data(), key.data() + key.size(), key.size());
+      }
+   }
+
+   // Empty spellings are valid in KDL. For aliases the last declared spelling wins.
    template <class T>
-      requires(glaze_value_t<T> && !custom_write<T>)
-   struct serialized_type<T>
+   std::optional<std::string_view> enum_spelling(T x)
    {
-      using type = typename serialized_type<
-         std::remove_cvref_t<decltype(get_member(std::declval<T&>(), meta_wrapper_v<T>))>>::type;
-   };
-   template <class T, class From, class To>
-   struct serialized_type<custom_t<T, From, To>>
-   {
-      using type = typename serialized_type<typename custom_getter_result<custom_t<T, From, To>>::type>::type;
-   };
-   template <is_read_constraint T>
-   struct serialized_type<T>
-   {
-      using type = typename serialized_type<typename T::value_type>::type;
-   };
-   template <class T>
-   using serialized_type_t = typename serialized_type<T>::type;
+      constexpr auto& values = enum_values_array<T>;
+      constexpr auto& keys = reflect<T>::keys;
+      constexpr bool needs_reverse_lookup = [] {
+         auto sorted = enum_values_array<T>;
+         std::sort(sorted.begin(), sorted.end());
+         return std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end() ||
+                std::ranges::find(reflect<T>::keys, std::string_view{}) != reflect<T>::keys.end();
+      }();
+      if constexpr (needs_reverse_lookup) {
+         for (size_t i = values.size(); i > 0; --i)
+            if (values[i - 1] == static_cast<std::underlying_type_t<T>>(x)) return keys[i - 1];
+      }
+      else {
+         const auto name = get_enum_name(x);
+         if (!name.empty()) return name;
+      }
+      return {};
+   }
 
    template <class T>
    inline constexpr bool document_type = [] {
       if constexpr (transparent_write_wrapper<T>)
-         return document_type<serialized_type_t<T>>;
+         return document_type<resolve_write_type_t<T>>;
       else
          return (!scalar_type<T> && object<T>) || string_map<T> || std::same_as<T, document> || std::same_as<T, node> ||
                 custom_read<T> || custom_write<T>;
@@ -142,10 +157,41 @@ namespace glz::kdl::detail
          return std::string_view{"type"};
    }();
 
+   // Tagged alternatives normally have a single candidate. Untagged scalars and repeated
+   // IDs retain declaration order and stop at the first compatible alternative.
+   template <is_variant T, class Try>
+   bool select_variant(const std::optional<std::string>& id, Try&& attempt)
+   {
+      constexpr auto N = std::variant_size_v<T>;
+      constexpr bool indexed = [] {
+         if constexpr (keys_are_unique(ids_v<T>))
+            return hash_info<keys_wrapper<ids_v<T>>>.type != hash_type::invalid;
+         else
+            return false;
+      }();
+      bool matched{};
+      if constexpr (indexed) {
+         if (id) {
+            const auto index = variant_id_to_index<T>::op(id->data(), id->data() + id->size(), id->size());
+            if (index < ids_v<T>.size() && index < N)
+               visit<N>([&]<size_t I>() { matched = attempt.template operator()<I>(); }, index);
+            return matched;
+         }
+      }
+      for_each_short_circuit<N>([&]<size_t I>() {
+         if constexpr (!indexed) {
+            if (id && (I >= ids_v<T>.size() || *id != ids_v<T>[I])) return false;
+         }
+         matched = attempt.template operator()<I>();
+         return matched;
+      });
+      return matched;
+   }
+
    template <class T>
    inline constexpr bool compound = [] {
       if constexpr (is_read_constraint<T>)
-         return compound<serialized_type_t<T>>;
+         return compound<resolve_write_type_t<T>>;
       else if constexpr (nullable_like<T>)
          return compound<std::remove_cvref_t<decltype(*std::declval<T>())>>;
       else
@@ -445,30 +491,29 @@ namespace glz::kdl::detail
             v.data);
       }
       else if constexpr (is_variant<T>) {
-         bool matched{};
-         for_each<std::variant_size_v<T>>([&]<size_t I>() {
+         const bool matched = select_variant<T>(v.tag, [&]<size_t I>() {
             using A = std::variant_alternative_t<I, T>;
-            if (matched || (v.tag && *v.tag != std::string_view{ids_v<T>[I]})) return;
-            if constexpr ((!compound<A> || (transparent_write_wrapper<A> && scalar_type<serialized_type_t<A>>)) &&
+            if constexpr ((!compound<A> || (transparent_write_wrapper<A> && scalar_type<resolve_write_type_t<A>>)) &&
                           std::is_default_constructible_v<A>) {
                A candidate{};
-               context attempt{};
-               read_scalar<Opts>(candidate, v, attempt, source);
-               if (!bool(attempt.error)) {
+               context trial{};
+               read_scalar<Opts>(candidate, v, trial, source);
+               if (!bool(trial.error)) {
                   target.template emplace<I>(std::move(candidate));
-                  matched = true;
+                  return true;
                }
             }
+            return false;
          });
          if (!matched) ctx.error = error_code::no_matching_variant_type;
       }
       else if constexpr (glaze_enum_t<T>) {
-         auto s = text(v);
-         bool found{};
-         for_each<reflect<T>::size>([&]<size_t I>() {
-            if (s && *s == get<I>(reflect<T>::keys)) target = get<I>(reflect<T>::values), found = true;
-         });
-         if (!found) ctx.error = error_code::unexpected_enum;
+         const auto s = text(v);
+         const auto i = s ? key_candidate<T>(*s) : reflect<T>::size;
+         if (s && i < reflect<T>::size && reflect<T>::keys[i] == *s)
+            target = static_cast<T>(enum_values_array<T>[i]);
+         else
+            ctx.error = error_code::unexpected_enum;
       }
       else if constexpr (std::is_enum_v<T>) {
 #if GLZ_REFLECTION26
@@ -566,11 +611,10 @@ namespace glz::kdl::detail
          v.tag = std::string{ids_v<T>[x.index()]};
       }
       else if constexpr (glaze_enum_t<T>) {
-         bool found{};
-         for_each<reflect<T>::size>([&]<size_t I>() {
-            if (x == get<I>(reflect<T>::values)) v.data = std::string{get<I>(reflect<T>::keys)}, found = true;
-         });
-         if (!found) ctx.error = error_code::unexpected_enum;
+         if (const auto name = enum_spelling(x))
+            v.data = std::string{*name};
+         else
+            ctx.error = error_code::unexpected_enum;
       }
       else if constexpr (std::is_enum_v<T>) {
 #if GLZ_REFLECTION26

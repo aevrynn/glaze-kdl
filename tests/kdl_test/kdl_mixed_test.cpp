@@ -80,6 +80,24 @@ struct scalar_variants
    glz::kdl::mixed<std::tuple<scalar_choice>, std::map<std::string, scalar_choice>> entry{};
    std::vector<scalar_choice> list{};
 };
+using numbered_choice = std::variant<int, int, int, int, int, int, int, int, int, int, int, int>;
+template <>
+struct glz::meta<numbered_choice>
+{
+   static constexpr auto ids =
+      std::array{"v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11"};
+};
+using shared_choice = std::variant<unsigned, int, std::string>;
+template <>
+struct glz::meta<shared_choice>
+{
+   static constexpr auto ids = std::array{"number", "number", "text"};
+};
+struct indexed_config
+{
+   numbered_choice choice{};
+   std::tuple<numbered_choice, shared_choice, shared_choice> args{};
+};
 struct required_options : glz::opts
 {
    constexpr required_options() : opts{.format = glz::KDL, .error_on_missing_keys = true} {}
@@ -97,6 +115,23 @@ struct wide_options : glz::opts
 };
 
 suite mixed_tests = [] {
+   "variant IDs dispatch by index and preserve scalar trial order"_test = [] {
+      indexed_config c{};
+      expect(!glz::read_kdl(c, "(v11)choice 42; args (v10)3 (number)-2 5"));
+      expect(c.choice.index() == 11 && std::get<11>(c.choice) == 42);
+      expect(std::get<0>(c.args).index() == 10 && std::get<1>(c.args).index() == 1 && std::get<2>(c.args).index() == 0);
+      auto out = glz::write_kdl(c);
+      expect(bool(out));
+      if (out) {
+         auto copy = glz::read_kdl<indexed_config>(*out);
+         expect(copy && copy->choice == c.choice && copy->args == c.args);
+      }
+      expect(!glz::read_kdl(c, "choice type=v03 7; args 1 (text)ok (number)4"));
+      expect(c.choice.index() == 3 && std::get<0>(c.args).index() == 0 && std::get<1>(c.args).index() == 2);
+      for (auto input : {"(v12)choice 1", "choice type=v10x 2", "args (v12)1 2 3", "args 1 (text)2 3"})
+         expect(glz::read_kdl(c, input) == glz::error_code::no_matching_variant_type);
+   };
+
    "typed compound and dynamic members"_test = [] {
       constexpr std::string_view text = R"kdl(
          version 2

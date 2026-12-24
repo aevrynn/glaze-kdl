@@ -1,4 +1,13 @@
-# KDL scanning benchmark
+# KDL scanning and dispatch benchmarks
+
+The driver also measures two typed reads. `read/enum-variant` selects the last
+of 16 named enum values and the last of 16 tagged alternatives.
+`read/skip-subtree` validates an unknown node with two levels of children and
+then reads a known enum field. To compare revisions, compile this same driver
+against each revision's headers with identical flags and compare checksums
+before interpreting timings.
+
+## Scanning results
 
 Local observation, 2026-10-27. Intel Core i9-13900H, Clang 23.1.4,
 C++23, `-O3 -DNDEBUG`. Each row reports the median of five samples from

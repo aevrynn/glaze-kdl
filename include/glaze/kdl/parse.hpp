@@ -23,6 +23,7 @@
 #include "glaze/kdl/scan.hpp"
 #include "glaze/kdl/token.hpp"
 #include "glaze/util/fast_float.hpp"
+#include "glaze/util/inline.hpp"
 
 namespace glz::kdl::detail
 {
@@ -775,7 +776,8 @@ namespace glz::kdl::detail
          return false;
       }
 
-      bool skip_body()
+      // Keep one validating skipper per context, shared by all target types and read options.
+      GLZ_NO_INLINE bool skip_body()
       {
          return body([](const auto&) {}, [](std::string_view, const auto&) {}, [&] { skip_nodes(true); });
       }

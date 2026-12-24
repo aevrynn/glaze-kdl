@@ -87,6 +87,26 @@ struct palette
    color c{};
 };
 
+enum class result_code : int { failed = -7, ready = 8, waiting = 9000 };
+template <>
+struct glz::meta<result_code>
+{
+   using enum result_code;
+   static constexpr auto value = enumerate("fail", failed, "good", ready, "wait", waiting);
+};
+enum class label { blank, active };
+template <>
+struct glz::meta<label>
+{
+   using enum label;
+   static constexpr auto value = enumerate("", blank, "old", active, "current", active);
+};
+struct enum_config
+{
+   result_code code = result_code::ready;
+   label name{};
+};
+
 struct containers
 {
    std::array<int, 2> fixed{};
@@ -129,6 +149,24 @@ struct recursive_config
 static const glz_test::scratch_directory scratch{"kdl_test"};
 
 suite kdl_tests = [] {
+   "enum lookup checks candidate names and preserves explicit spellings"_test = [] {
+      enum_config v{};
+      expect(!glz::read_kdl(v, R"(code "wa\u{69}t"; name old)"));
+      expect(v.code == result_code::waiting && v.name == label::active);
+      auto out = glz::write_kdl(v);
+      expect(out && *out == "code \"wait\"\nname \"current\"\n");
+      for (auto invalid : {"code waix", "code waitx", "code #true", "code 9000"}) {
+         expect(glz::read_kdl(v, invalid) == glz::error_code::unexpected_enum);
+         expect(v.code == result_code::waiting);
+      }
+      expect(!glz::read_kdl(v, R"(code fail; name "")"));
+      out = glz::write_kdl(v);
+      expect(out && *out == "code \"fail\"\nname \"\"\n");
+      v.code = static_cast<result_code>(-8);
+      out = glz::write_kdl(v);
+      expect(!out && out.error() == glz::error_code::unexpected_enum);
+   };
+
    "document model"_test = [] {
       const std::string_view source = R"kdl(
          /- ignored 1 { child; }
@@ -287,6 +325,13 @@ suite kdl_tests = [] {
       constexpr auto options = glz::opts{.format = glz::KDL, .error_on_unknown_keys = false};
       expect(!glz::read<options>(value, R"(ignored key=1 { child (x)1; child2 #"raw"# }; host local; port 80)"));
       expect(value == endpoint{"local", 80});
+      config nested{};
+      constexpr std::string_view unknown = "server host=local porx=1 port=81 { hosx { nested 1 }; port 82 }";
+      const auto strict = glz::read_kdl(nested, unknown);
+      expect(strict == glz::error_code::unknown_key && strict.count == unknown.find(" port=81"));
+      expect(!glz::read<options>(nested, unknown));
+      expect(nested.server == endpoint{"local", 82});
+      expect(glz::read<options>(nested, "server { hosx { broken 0x_1 } }") == glz::error_code::syntax_error);
       for (auto input : {"ignored { bad 0x_1 }", "ignored { node a= }", "ignored /* unclosed",
                          "/- ignored { node 1e_1 }", "/- ignored { node", "host good; port 80; /* open"}) {
          expect(bool(glz::read<options>(value, input))) << input;

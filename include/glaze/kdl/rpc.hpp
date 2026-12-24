@@ -25,6 +25,7 @@
 #include "glaze/kdl/read_direct.hpp"
 #include "glaze/kdl/write.hpp"
 #include "glaze/util/expected.hpp"
+#include "glaze/util/for_each.hpp"
 #include "glaze/util/type_traits.hpp"
 
 namespace glz::kdl
@@ -80,14 +81,15 @@ namespace glz::kdl
                      return;
                   }
                   seen[index] = true;
-                  for_each<count>([&]<size_t I>() {
-                     if (I != index) return;
-                     using T = std::tuple_element_t<I, Inputs>;
-                     detail::read_state<T> state;
-                     reader.prepare(std::get<I>(inputs));
-                     reader.argument(std::get<I>(inputs), state, scalar, raw);
-                     reader.finish(std::get<I>(inputs), state);
-                  });
+                  visit<count>(
+                     [&]<size_t I>() {
+                        using T = std::tuple_element_t<I, Inputs>;
+                        detail::read_state<T> state;
+                        reader.prepare(std::get<I>(inputs));
+                        reader.argument(std::get<I>(inputs), state, scalar, raw);
+                        reader.finish(std::get<I>(inputs), state);
+                     },
+                     index);
                };
                p.nodes_each([&](const auto&, const auto& tag) {
                   if (tag) {
@@ -117,9 +119,8 @@ namespace glz::kdl
                                      return;
                                   }
                                   seen[index] = true;
-                                  for_each<count>([&]<size_t I>() {
-                                     if (index == I) reader.node(std::get<I>(inputs), key, annotation);
-                                  });
+                                  visit<count>([&]<size_t I>() { reader.node(std::get<I>(inputs), key, annotation); },
+                                               index);
                                },
                                true);
                          });

@@ -389,14 +389,20 @@ SSE2, AVX2, AVX512BW, AArch64 NEON or WASM SIMD128. `glz::kdl::simd_backend`
 reports the selected backend. Define `GLZ_DISABLE_SIMD` for the scalar path.
 Unicode and grammar handling share the same scalar rules across backends.
 All loads are bounded by the actual input length; no padding is required.
-Reflected fields use Glaze's compile-time hash dispatch with an exact key
-comparison after lookup, including unknown keys that hash to an existing field.
+Reflected fields and explicit enum names share Glaze's compile-time `hash_info`
+and bounded `decode_hash_with_size` lookup. The reader compares the entire
+key before assigning a value, even when an unknown key hashes to an existing
+entry. If no hash is available, it searches the key array. Enum writes use
+`get_enum_name` for ordinary metadata. Empty names and aliases keep their KDL
+spelling rules, with the last declared name winning for a shared value.
 
-KDL field lookup uses the same compile-time `hash_info` and bounded
-`decode_hash_with_size` machinery as JSON, followed by exact key comparison.
-Hash strategy selection and seed search live in `core/reflect.hpp` and are shared
-by both formats. Hash tests cover 128 reflected fields, 512 metadata
-fields, and unknown keys including near matches; timing is workload dependent.
+Unique variant IDs use `variant_id_to_index` when a hash is available.
+Untagged scalar alternatives are tried in declaration order until one succeeds.
+Tuple positions and RPC arguments dispatch by index after bounds checks.
+When unknown keys are allowed, the parser still validates skipped subtrees.
+An ignored property consumes just its value, leaving subsequent entries intact.
+
+Hash tests cover 128 reflected fields, 512 metadata fields and near matches.
 Table indices and invalid sentinels widen past 255 fields. Column analysis uses
 allocation-free byte sets during constant evaluation, avoiding per-column sorting.
 Very large metadata still incurs compile-time and table-storage costs.

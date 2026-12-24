@@ -1,8 +1,7 @@
 // Glaze Library
 // For the license information refer to glaze.hpp
 
-// Standalone, dependency-free benchmark. Build identical sources with/without
-// GLZ_DISABLE_SIMD; this measures scanning, not parsing a different grammar.
+// Standalone, dependency-free scanning and typed dispatch benchmarks.
 #include <atomic>
 #include <chrono>
 #include <iomanip>
@@ -15,6 +14,26 @@ struct benchmark_config
    int port{};
    bool enabled{};
    std::string text{};
+};
+
+enum class mode { m00, m01, m02, m03, m04, m05, m06, m07, m08, m09, m10, m11, m12, m13, m14, m15 };
+template <>
+struct glz::meta<mode>
+{
+   using enum mode;
+   static constexpr auto value =
+      enumerate(m00, m01, m02, m03, m04, m05, m06, m07, m08, m09, m10, m11, m12, m13, m14, m15);
+};
+using choice = std::variant<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int>;
+template <>
+struct glz::meta<choice>
+{
+   static constexpr auto ids = glz::reflect<mode>::keys;
+};
+struct dispatch_config
+{
+   mode setting{};
+   choice item{};
 };
 
 struct benchmark_large_config
@@ -120,6 +139,18 @@ int main()
       });
    };
    read("read/small-config", "port 8080\nenabled #true\ntext \"localhost\"\n");
+   dispatch_config config{};
+   const std::string dispatch = "setting m15\n(m15)item 42\n";
+   measure("read/enum-variant", dispatch.size(), [&] {
+      if (glz::read_kdl(config, dispatch)) std::exit(4);
+      return size_t(config.setting) + config.item.index() + size_t(std::get<15>(config.item));
+   });
+   const std::string skip = "unknown 1 key=ignored { inner 3; more { nested 1 } }\nsetting m15\n";
+   measure("read/skip-subtree", skip.size(), [&] {
+      constexpr auto opts = glz::opts{.format = glz::KDL, .error_on_unknown_keys = false};
+      if (glz::read<opts>(config, skip)) std::exit(5);
+      return size_t(config.setting);
+   });
    read("read/long-string", "text \"" + std::string(65536, 'a') + "\"\n");
    read("read/block-comment", "/*" + std::string(65536, 'c') + "*/\nport 8080\n");
    read("read/whitespace", std::string(65536, ' ') + "port 8080\n");

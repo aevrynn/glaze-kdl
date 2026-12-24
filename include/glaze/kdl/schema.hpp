@@ -188,7 +188,7 @@ namespace glz::kdl
          {
             auto type = [&](std::string text) { out.children.push_back(one("type", {std::move(text), {}})); };
             if constexpr (transparent_write_wrapper<T>)
-               scalar<serialized_type_t<T>>(out);
+               scalar<resolve_write_type_t<T>>(out);
             else if constexpr (is_specialization_v<T, raw_string_t> || is_specialization_v<T, escaped_t>)
                scalar<std::remove_cvref_t<decltype(std::declval<T>().val)>>(out);
             else if constexpr (nullable_like<T>) {
@@ -290,8 +290,8 @@ namespace glz::kdl
                   if constexpr (!skipped_on_write<Opts, T, I>) {
                      using M = std::remove_cvref_t<decltype(member<I>(std::declval<T&>()))>;
                      auto field = reference<M>(std::string{get<I>(reflect<T>::keys)});
-                     constexpr bool optional = Opts.skip_null_members && (nullable_like<serialized_type_t<M>> ||
-                                                                          always_null_t<serialized_type_t<M>>);
+                     constexpr bool optional = Opts.skip_null_members && (nullable_like<resolve_write_type_t<M>> ||
+                                                                          always_null_t<resolve_write_type_t<M>>);
                      count(field, "min", optional ? 0 : 1);
                      count(field, "max", 1);
                      out.children.push_back(std::move(field));
@@ -330,8 +330,8 @@ namespace glz::kdl
                for_each<reflect<T>::size>([&]<size_t I>() {
                   if constexpr (!skipped_on_write<Opts, T, I>) {
                      using M = std::remove_cvref_t<decltype(member<I>(std::declval<T&>()))>;
-                     constexpr bool optional = Opts.skip_null_members && (nullable_like<serialized_type_t<M>> ||
-                                                                          always_null_t<serialized_type_t<M>>);
+                     constexpr bool optional = Opts.skip_null_members && (nullable_like<resolve_write_type_t<M>> ||
+                                                                          always_null_t<resolve_write_type_t<M>>);
                      prop.template operator()<M>(std::string{get<I>(reflect<T>::keys)}, !optional);
                   }
                });
@@ -362,7 +362,7 @@ namespace glz::kdl
          void body(node& out)
          {
             if constexpr (transparent_write_wrapper<T>)
-               body<serialized_type_t<T>>(out);
+               body<resolve_write_type_t<T>>(out);
             else if constexpr (is_specialization_v<T, raw_string_t> || is_specialization_v<T, escaped_t>)
                body<std::remove_cvref_t<decltype(std::declval<T>().val)>>(out);
             else if constexpr (custom_write<T>) {
@@ -412,7 +412,7 @@ namespace glz::kdl
          void root(node& out)
          {
             if constexpr (transparent_write_wrapper<T>)
-               root<serialized_type_t<T>>(out);
+               root<resolve_write_type_t<T>>(out);
             else if constexpr (std::same_as<T, document> || std::same_as<T, node>) {
                flag(out, "other-tags-allowed", true);
                auto n = reference<node>();
