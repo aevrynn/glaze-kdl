@@ -338,6 +338,28 @@ glz::write_json(resp2, buffer2);
 
 Choose `skip` when you want to permanently exclude fields, and `skip_if` when the decision depends on the data. Use both together for maximum control.
 
+## Omit fields that match a record's initial values
+
+For JSON objects and typed KDL nodes or properties, `glz::opts_omit_defaults<T...>` selects the records whose defaults are part of your schema. Each selected record is compared with a value-initialized `T{}`. Other types, map keys, array elements and positional arguments retain their normal encoding.
+
+```cpp
+struct connection {
+   bool enabled = true;
+   int port = 443;
+   std::string transport = "tcp";
+};
+
+constexpr auto json = glz::opts_omit_defaults<connection>{};
+constexpr auto kdl = glz::opts_omit_defaults<connection>{glz::opts{.format = glz::KDL}};
+connection c{false, 0, "tcp"};
+auto a = glz::write<json>(c); // {"enabled":false,"port":0}
+auto b = glz::write<kdl>(c);  // enabled #false and port 0 on separate lines
+```
+
+The writer checks direct integral, enum, string and string-view members, including renamed fields bound to data member pointers. It skips an empty container only when its initial value is also empty. It does not traverse a nonempty container to compare its contents. Floating-point values and custom accessors retain their normal encoding. The existing `skip_null_members` option applies independently. Set it to `false` to send an explicit null when a nullable field starts engaged.
+
+Use types with deterministic defaults. The writer constructs one shared, read-only default object per selected type on first use. Initialize the reader with the same defaults and allow missing keys. Select a nested type only when every containing record initializes it consistently with `T{}`. If a field is required in your wire format, leave its containing type out of the list.
+
 ## Automatic Default Skipping with `skip_default_members`
 
 For the common case of skipping members that hold their default/zero value, Glaze provides a high-level `skip_default_members` option that requires no per-type boilerplate.

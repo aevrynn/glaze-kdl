@@ -93,6 +93,25 @@ namespace glz
       [[nodiscard]] constexpr bool operator==(const opts&) const noexcept = default;
    };
 
+   // Opt in by containing type. A reader must initialize these types with
+   // the same field defaults as the writer before applying the document.
+   template <class... Types>
+   struct opts_omit_defaults : opts
+   {
+      template <class T>
+      static constexpr bool omit_defaults = (std::is_same_v<T, Types> || ...);
+   };
+
+   template <auto Opts, class T>
+   inline constexpr bool omit_defaults_for = [] {
+      if constexpr (requires { Opts.template omit_defaults<T>; }) {
+         return Opts.template omit_defaults<T>;
+      }
+      else {
+         return false;
+      }
+   }();
+
    // CSV Format Options
    // Note: You can always create your own options struct if you want to share it between formats
    struct opts_csv

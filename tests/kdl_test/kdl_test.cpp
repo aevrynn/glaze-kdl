@@ -213,6 +213,27 @@ suite kdl_tests = [] {
       expect(!properties.note);
    };
 
+   "typed records omit only selected defaults"_test = [] {
+      struct limits
+      {
+         bool enabled = true;
+         int port = 443;
+         std::string host = "local";
+      };
+      constexpr auto options = glz::opts_omit_defaults<limits, explicit_meta>{glz::opts{.format = glz::KDL}};
+      const auto changed = glz::write<options>(limits{false, 0, ""});
+      expect(changed && *changed == "enabled #false\nport 0\nhost \"\"\n");
+      limits copy{};
+      expect(changed && !glz::read_kdl(copy, *changed));
+      expect(!copy.enabled && copy.port == 0 && copy.host.empty());
+      const auto defaults = glz::write<options>(limits{});
+      expect(defaults && defaults->empty());
+      const auto named = glz::write<options>(explicit_meta{0, "ok"});
+      expect(named && *named == "label \"ok\"\n");
+      const auto other = glz::write<options>(endpoint{});
+      expect(other && *other == "host \"\"\nport 0\n");
+   };
+
    "metadata and format dispatch"_test = [] {
       explicit_meta value{};
       expect(!glz::read<glz::opts{.format = glz::KDL}>(value, "total 7; label test"));

@@ -2,6 +2,7 @@
 // Related to GitHub issue #855
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,72 @@ struct skip_defaults_opts : glz::opts
    bool skip_default_members = true;
 };
 
+struct ConnectionOptions
+{
+   bool enabled = true;
+   unsigned port = 443;
+   std::string transport = "tcp";
+   std::vector<int> ports{443};
+   std::vector<int> tags;
+   bool operator==(const ConnectionOptions&) const = default;
+};
+
+struct NamedOptions
+{
+   bool active = true;
+   int count = 5;
+};
+
+template <>
+struct glz::meta<NamedOptions>
+{
+   using T = NamedOptions;
+   static constexpr auto value = object("on", &T::active, "limit", &T::count);
+};
+
 suite skip_default_members_tests = [] {
+   "declared defaults retain explicit false zero and empty values"_test = [] {
+      constexpr auto opts = glz::opts_omit_defaults<ConnectionOptions>{};
+      std::vector<ConnectionOptions> items{{}, {false, 0, "", {}, {7}}};
+      const auto encoded = glz::write<opts>(items);
+      expect(encoded &&
+             *encoded == R"([{"ports":[443]},{"enabled":false,"port":0,"transport":"","ports":[],"tags":[7]}])");
+      std::vector<ConnectionOptions> copy;
+      expect(encoded && !glz::read_json(copy, *encoded));
+      expect(copy == items);
+      const auto ordinary = glz::write_json(items);
+      expect(ordinary && ordinary->find(R"("enabled":true)") != std::string::npos);
+   };
+
+   "declared defaults support member pointers and leave unrelated types alone"_test = [] {
+      struct Envelope
+      {
+         int version = 2;
+         NamedOptions config;
+      };
+      constexpr auto options = glz::opts_omit_defaults<NamedOptions>{};
+      const auto defaults = glz::write<options>(Envelope{});
+      expect(defaults && *defaults == R"({"version":2,"config":{}})");
+      const auto changed = glz::write<options>(Envelope{2, {false, 5}});
+      expect(changed && *changed == R"({"version":2,"config":{"on":false}})");
+   };
+
+   "omit defaults preserves null policy and JSON separators"_test = [] {
+      struct Config
+      {
+         int port = 443;
+         std::optional<int> timeout = 30;
+         bool active = true;
+      };
+      constexpr auto options = glz::opts_omit_defaults<Config>{glz::opts{.skip_null_members = false, .prettify = true}};
+      Config value{443, std::nullopt, false};
+      const auto data = glz::write<options>(value);
+      expect(data && data->find("port") == std::string::npos);
+      Config result{};
+      expect(data && !glz::read_json(result, *data));
+      expect(!result.timeout && !result.active && result.port == 443);
+   };
+
    "all_defaults_skipped"_test = [] {
       DefaultObj obj{};
 

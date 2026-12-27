@@ -115,6 +115,20 @@ struct wide_options : glz::opts
 };
 
 suite mixed_tests = [] {
+   "omission applies to selected properties and preserves positional arguments"_test = [] {
+      compound_config input{};
+      input.server.arguments = std::tuple{std::string{}, 0};
+      input.server.properties.port = 8080;
+      input.server.children.path = "/srv";
+      constexpr auto options = glz::opts_omit_defaults<server_properties>{glz::opts{.format = glz::KDL}};
+      auto text = glz::write<options>(input);
+      expect(text && text->find("enabled=") == std::string::npos);
+      expect(text && text->find("port=8080") != std::string::npos);
+      compound_config restored{};
+      expect(text && !glz::read_kdl(restored, *text));
+      expect(restored.server == input.server);
+   };
+
    "variant IDs dispatch by index and preserve scalar trial order"_test = [] {
       indexed_config c{};
       expect(!glz::read_kdl(c, "(v11)choice 42; args (v10)3 (number)-2 5"));

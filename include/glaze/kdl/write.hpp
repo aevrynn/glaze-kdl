@@ -300,6 +300,21 @@ namespace glz::kdl::detail
          }
       }
 
+      template <class V, class F>
+      void object_fields(V&& source, F&& field)
+      {
+         using T = std::remove_cvref_t<V>;
+         for_each<reflect<T>::size>([&]<size_t I>() {
+            if constexpr (!skipped_on_write<Opts, T, I>) {
+               auto&& value = member<I>(source);
+               if constexpr (omit_defaults_for<Opts, T>) {
+                  if (glz::detail::matches_record_default<T, I>(value)) return;
+               }
+               field(get<I>(reflect<T>::keys), value);
+            }
+         });
+      }
+
       template <class V>
       void properties(V&& source)
       {
@@ -330,9 +345,7 @@ namespace glz::kdl::detail
             for (auto&& [key, x] : source) field(key, x);
          }
          else {
-            for_each<reflect<T>::size>([&]<size_t I>() {
-               if constexpr (!skipped_on_write<Opts, T, I>) field(get<I>(reflect<T>::keys), member<I>(source));
-            });
+            object_fields(source, field);
          }
       }
 
@@ -386,9 +399,7 @@ namespace glz::kdl::detail
                for (auto&& [key, x] : source) field(key, x);
             }
             else {
-               for_each<reflect<T>::size>([&]<size_t I>() {
-                  if constexpr (!skipped_on_write<Opts, T, I>) field(get<I>(reflect<T>::keys), member<I>(source));
-               });
+               object_fields(source, field);
             }
             if (opened) {
                indent(level);

@@ -874,6 +874,45 @@ namespace glz
       }
    }
 
+   namespace detail
+   {
+      // Construct once per opted-in record, never per member or per element
+      // of an array. Only direct fields are read, never user accessors.
+      template <class T>
+      GLZ_ALWAYS_INLINE const T& record_defaults()
+      {
+         static const T defaults{};
+         return defaults;
+      }
+
+      template <class T, size_t I>
+      GLZ_ALWAYS_INLINE bool matches_record_default(const auto& member)
+      {
+         using M = field_t<T, I>;
+         constexpr bool scalar = std::integral<M> || std::is_enum_v<M> || basic_string_t<M> || string_view_t<M>;
+         // Do not instantiate container equality or walk its elements. An
+         // explicitly cleared non-empty default must be emitted.
+         if constexpr (scalar || (range<M> && has_empty<M> && !has_value_method<M>)) {
+            auto equal = [&](const auto& initial) {
+               if constexpr (scalar) {
+                  return member == initial;
+               }
+               else {
+                  return member.empty() && initial.empty();
+               }
+            };
+            if constexpr (reflectable<T>) {
+               return equal(get<I>(to_tie(record_defaults<T>())));
+            }
+            else if constexpr (std::is_member_object_pointer_v<
+                                  std::remove_cvref_t<decltype(get<I>(reflect<T>::values))>>) {
+               return equal(record_defaults<T>().*get<I>(reflect<T>::values));
+            }
+         }
+         return false;
+      }
+   }
+
    // Check if a custom_t field at index I is null, given the parent value and tie.
    // Used by JSON/CBOR/BEVE write paths to skip null custom getter results.
    template <class T, size_t I, class Value, class Tie, class Ctx>

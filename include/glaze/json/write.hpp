@@ -2605,7 +2605,7 @@ namespace glz
             }();
 
             static constexpr auto padding = round_up_to_nearest_16(maximum_key_size<T> + write_padding_bytes);
-            if constexpr (maybe_skipped<Opts, T>) {
+            if constexpr (maybe_skipped<Opts, T> || omit_defaults_for<Opts, T>) {
                bool first = true;
                for_each<N>([&]<size_t I>() {
                   using val_t = field_t<T, I>;
@@ -2665,15 +2665,17 @@ namespace glz
                         if (is_glaze_value_field_null<T, I>(value, t)) return;
                      }
 
-                     if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
-                        decltype(auto) member = [&]() -> decltype(auto) {
-                           if constexpr (reflectable<T>) {
-                              return get_member(value, get<I>(t));
-                           }
-                           else {
-                              return get_member(value, get<I>(reflect<T>::values));
-                           }
-                        }();
+                     if constexpr (omit_defaults_for<Opts, T>) {
+                        if constexpr (reflectable<T>) {
+                           if (detail::matches_record_default<T, I>(get<I>(t))) return;
+                        }
+                        else if constexpr (std::is_member_object_pointer_v<
+                                              std::remove_cvref_t<decltype(get<I>(reflect<T>::values))>>) {
+                           if (detail::matches_record_default<T, I>(value.*get<I>(reflect<T>::values))) return;
+                        }
+                     }
+                     else if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
+                        auto&& member = get_member(value, reflected_element<T, I>(t));
                         if (is_default_value(member)) return;
                      }
 
