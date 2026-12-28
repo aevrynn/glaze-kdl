@@ -1,8 +1,10 @@
 // Test for skip_default_members option
 // Related to GitHub issue #855
 
+#include <algorithm>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -74,6 +76,50 @@ suite skip_default_members_tests = [] {
       expect(defaults && *defaults == R"({"version":2,"config":{}})");
       const auto changed = glz::write<options>(Envelope{2, {false, 5}});
       expect(changed && *changed == R"({"version":2,"config":{"on":false}})");
+   };
+
+   "one writer can emit full and compact documents"_test = [] {
+      struct Row
+      {
+         std::string left, right, a_key_longer_than_the_initial_output_buffer_padding_for_this_object;
+         NamedOptions named;
+         std::optional<unsigned> port;
+      };
+      constexpr auto opts = glz::opts_omit_defaults<Row, NamedOptions>{};
+      const std::vector<Row> rows{{}, {"x", "y", std::string(2048, 'z'), {false, 5}, 0}};
+      glz::json_defaults_context ctx{};
+      std::string buffer(1, ' ');
+      expect(!glz::write<opts>(rows, buffer, ctx));
+      const auto compact = buffer;
+      expect(compact.starts_with(R"([{},{"left":"x","right":"y")"));
+      expect(compact.ends_with(R"("named":{"on":false},"port":0}])"));
+      ctx.omit_defaults = false;
+      expect(!glz::write<opts>(rows, buffer, ctx));
+      const auto full = glz::write_json(rows);
+      expect(full && buffer == *full);
+      ctx.omit_defaults = true;
+      expect(!glz::write<opts>(rows, buffer, ctx));
+      expect(buffer == compact);
+   };
+
+   "compact pretty writes respect bounded output"_test = [] {
+      constexpr auto opts = glz::opts_omit_defaults<ConnectionOptions>{glz::opts{.prettify = true}};
+      const ConnectionOptions item{false, 0, "", {}, {1, 2}};
+      const auto expected = glz::write<glz::opts{.prettify = true}>(item);
+      expect(bool(expected));
+      for (size_t size = 0; size <= 512; ++size) {
+         std::vector<char> bytes(size + 32, '@');
+         std::span<char> buffer(bytes.data(), size);
+         const auto result = glz::write<opts>(item, buffer);
+         expect(result.count <= size);
+         expect(std::all_of(bytes.begin() + size, bytes.end(), [](char c) { return c == '@'; }));
+         if (result) {
+            expect(size != 512 && result.ec == glz::error_code::buffer_overflow);
+         }
+         else {
+            expect(std::string_view(bytes.data(), result.count) == *expected);
+         }
+      }
    };
 
    "nested defaults require opt in for each record"_test = [] {

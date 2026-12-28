@@ -2514,6 +2514,76 @@ namespace glz
       }
    };
 
+   // Use one JSON writer for both complete objects and compact exports.
+   // Only opts_omit_defaults<T...> consults this context.
+   struct json_defaults_context : context
+   {
+      bool omit_defaults = true;
+   };
+
+   namespace detail
+   {
+      GLZ_ALWAYS_INLINE bool omit_json_defaults(const auto& ctx) noexcept
+      {
+         if constexpr (std::derived_from<std::remove_cvref_t<decltype(ctx)>, json_defaults_context>) {
+            return ctx.omit_defaults;
+         }
+         return true;
+      }
+
+      template <auto Opts, class B>
+      GLZ_ALWAYS_INLINE bool write_optional_key(std::string_view key, size_t padding, bool& first, is_context auto& ctx,
+                                                B& b, auto& ix)
+      {
+         if constexpr (Opts.prettify) {
+            if (!ensure_space(ctx, b, ix + padding + ctx.depth)) [[unlikely]] {
+               return false;
+            }
+         }
+         else {
+            if (!ensure_space(ctx, b, ix + padding)) [[unlikely]] {
+               return false;
+            }
+         }
+
+         if (first) {
+            first = false;
+         }
+         else {
+            // Null members may be skipped so we can't just write it out for all but the last member
+            if constexpr (Opts.prettify) {
+               std::memcpy(&b[ix], ",\n", 2);
+               ix += 2;
+               fill_bytes(&b[ix], check_indentation_char(Opts), ctx.depth);
+               ix += ctx.depth;
+            }
+            else {
+               std::memcpy(&b[ix], ",", 1);
+               ++ix;
+            }
+            if constexpr (is_output_streaming<B>) {
+               flush_buffer(b, ix);
+            }
+         }
+         std::memcpy(&b[ix], key.data(), key.size());
+         ix += key.size();
+         return true;
+      }
+
+      // Wide records often repeat the same handful of field types. Share the
+      // comparison and writer across their keys without indirect calls.
+      template <auto Opts, class V>
+      GLZ_NO_INLINE void write_sparse_member(V& member, const std::remove_cvref_t<V>& initial, std::string_view key,
+                                             bool& first, is_context auto& ctx, auto& b, auto& ix)
+      {
+         using M = std::remove_cvref_t<V>;
+         if (omit_json_defaults(ctx) && same_record_value<Opts>(member, initial)) return;
+         if (!write_optional_key<Opts>(key, key.size() + write_padding_bytes + 2, first, ctx, b, ix)) return;
+         static constexpr auto next = required_padding<M>() ? write_unchecked_on<Opts>() : Opts;
+         to<JSON, M>::template op<next>(member, ctx, b, ix);
+      }
+   }
+
    template <class T>
       requires((glaze_object_t<T> || reflectable<T>) && not custom_write<T>)
    struct to<JSON, T>
@@ -2606,6 +2676,14 @@ namespace glz
 
             static constexpr auto padding = round_up_to_nearest_16(maximum_key_size<T> + write_padding_bytes);
             if constexpr (maybe_skipped<Opts, T> || omit_defaults_for<Opts, T>) {
+               [[maybe_unused]] auto initial = [] {
+                  if constexpr (omit_defaults_for<Opts, T> && reflectable<T>) {
+                     return to_tie(detail::record_defaults<T>());
+                  }
+                  else {
+                     return nullptr;
+                  }
+               }();
                bool first = true;
                for_each<N>([&]<size_t I>() {
                   using val_t = field_t<T, I>;
@@ -2665,13 +2743,29 @@ namespace glz
                         if (is_glaze_value_field_null<T, I>(value, t)) return;
                      }
 
+                     static constexpr auto key = glz::get<I>(reflect<T>::keys);
+                     static constexpr auto quoted_key = quoted_key_v<key, Opts.prettify>;
                      if constexpr (omit_defaults_for<Opts, T>) {
                         if constexpr (reflectable<T>) {
-                           if (detail::matches_record_default<Opts, T, I>(get<I>(t))) return;
+                           using member_ref = decltype(get<I>(t));
+                           if constexpr (std::same_as<val_t, std::remove_cvref_t<member_ref>> &&
+                                         std::same_as<member_ref, decltype(get_member(value, get<I>(t)))> &&
+                                         !custom_write<val_t>) {
+                              detail::write_sparse_member<Opts>(get<I>(t), get<I>(initial), quoted_key, first, ctx, b,
+                                                                ix);
+                              return;
+                           }
+                           else if (detail::omit_json_defaults(ctx) &&
+                                    detail::same_record_value<Opts>(get<I>(t), get<I>(initial))) {
+                              return;
+                           }
                         }
                         else if constexpr (std::is_member_object_pointer_v<
                                               std::remove_cvref_t<decltype(get<I>(reflect<T>::values))>>) {
-                           if (detail::matches_record_default<Opts, T, I>(value.*get<I>(reflect<T>::values))) return;
+                           if (detail::omit_json_defaults(ctx) &&
+                               detail::matches_record_default<Opts, T, I>(value.*get<I>(reflect<T>::values))) {
+                              return;
+                           }
                         }
                      }
                      else if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
@@ -2679,44 +2773,7 @@ namespace glz
                         if (is_default_value(member)) return;
                      }
 
-                     if constexpr (Opts.prettify) {
-                        if (!ensure_space(ctx, b, ix + padding + ctx.depth)) [[unlikely]] {
-                           return;
-                        }
-                     }
-                     else {
-                        if (!ensure_space(ctx, b, ix + padding)) [[unlikely]] {
-                           return;
-                        }
-                     }
-
-                     if (first) {
-                        first = false;
-                     }
-                     else {
-                        // Null members may be skipped so we can't just write it out for all but the last member
-                        if constexpr (Opts.prettify) {
-                           std::memcpy(&b[ix], ",\n", 2);
-                           ix += 2;
-                           fill_bytes(&b[ix], check_indentation_char(Opts), ctx.depth);
-                           ix += ctx.depth;
-                        }
-                        else {
-                           std::memcpy(&b[ix], ",", 1);
-                           ++ix;
-                        }
-                        if constexpr (is_output_streaming<B>) {
-                           flush_buffer(b, ix);
-                        }
-                     }
-
-                     // MSVC requires get<I> rather than keys[I]
-                     static constexpr auto key = glz::get<I>(reflect<T>::keys); // GCC 14 requires auto here
-                     static constexpr auto quoted_key = quoted_key_v<key, Opts.prettify>;
-                     static constexpr auto n = quoted_key.size();
-                     std::memcpy(&b[ix], quoted_key.data(), n);
-                     ix += n;
-
+                     if (!detail::write_optional_key<Opts>(quoted_key, padding, first, ctx, b, ix)) return;
                      static constexpr auto check_opts = required_padding<val_t>() ? write_unchecked_on<Opts>() : Opts;
                      if constexpr (reflectable<T>) {
                         to<JSON, val_t>::template op<check_opts>(get_member(value, get<I>(t)), ctx, b, ix);

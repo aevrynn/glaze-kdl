@@ -356,6 +356,17 @@ auto a = glz::write<json>(c); // {"enabled":false,"port":0}
 auto b = glz::write<kdl>(c);  // enabled #false and port 0 on separate lines
 ```
 
+To share one JSON writer between full documents and compact exports, pass a `glz::json_defaults_context` to the buffer overload. Setting `omit_defaults` to `false` disables only record-default omission for this write. Other options, including `skip_null_members`, still apply.
+
+```cpp
+glz::json_defaults_context ctx{};
+std::string full, compact;
+ctx.omit_defaults = false;
+if (glz::write<json>(c, full, ctx)) return;
+ctx.omit_defaults = true;
+if (glz::write<json>(c, compact, ctx)) return;
+```
+
 The writer checks direct integral, enum, string and string-view members, including renamed fields bound to data member pointers. It skips an empty container only when its initial value is also empty. It does not traverse a nonempty container to compare its contents. Floating-point values and custom accessors retain their normal encoding. The existing `skip_null_members` option applies independently. Set it to `false` to send an explicit null when a nullable field starts engaged.
 
 When both the parent and child types are selected, the writer can omit an entire nested record when every direct member matches its initial value. This comparison uses reflected fields and data member pointers without calling a custom equality operator. An empty `std::optional` whose default is also empty allows the parent to be omitted when `skip_null_members` is enabled. An unselected child, a nonempty container or an unsupported member keeps its parent field in the output. Array positions are always preserved.
