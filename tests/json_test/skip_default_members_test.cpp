@@ -112,6 +112,25 @@ suite skip_default_members_tests = [] {
       expect(array && *array == "[{},{}]");
    };
 
+   "nested empty optionals respect the null policy"_test = [] {
+      struct Extra
+      {
+         std::optional<int> direction;
+      };
+      struct Item
+      {
+         Extra extra;
+      };
+      constexpr auto compact = glz::opts_omit_defaults<Item, Extra>{};
+      auto defaults = glz::write<compact>(Item{});
+      expect(defaults && *defaults == "{}");
+      auto zero = glz::write<compact>(Item{{0}});
+      expect(zero && *zero == R"({"extra":{"direction":0}})");
+      constexpr auto explicit_null = glz::opts_omit_defaults<Item, Extra>{glz::opts{.skip_null_members = false}};
+      auto present = glz::write<explicit_null>(Item{});
+      expect(present && *present == R"({"extra":{"direction":null}})");
+   };
+
    "nested nonempty containers retain the original value or explicit clear"_test = [] {
       struct Group
       {

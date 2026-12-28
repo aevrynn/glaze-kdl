@@ -891,6 +891,11 @@ namespace glz
          if constexpr (std::integral<M> || std::is_enum_v<M> || basic_string_t<M> || string_view_t<M>) {
             return value == initial;
          }
+         else if constexpr (is_specialization_v<M, std::optional>) {
+            // An empty optional contributes no output under the null-skipping
+            // policy. Never compare or dereference engaged values.
+            return Opts.skip_null_members && !value && !initial;
+         }
          else if constexpr (range<M> && has_empty<M> && !has_value_method<M>) {
             // Never compare elements, even when a container has equality.
             return value.empty() && initial.empty();
