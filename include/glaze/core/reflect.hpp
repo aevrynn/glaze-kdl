@@ -885,29 +885,49 @@ namespace glz
          return defaults;
       }
 
-      template <class T, size_t I>
+      template <auto Opts, class M>
+      bool same_record_value(const M& value, const M& initial)
+      {
+         if constexpr (std::integral<M> || std::is_enum_v<M> || basic_string_t<M> || string_view_t<M>) {
+            return value == initial;
+         }
+         else if constexpr (range<M> && has_empty<M> && !has_value_method<M>) {
+            // Never compare elements, even when a container has equality.
+            return value.empty() && initial.empty();
+         }
+         else if constexpr (omit_defaults_for<Opts, M> && (reflectable<M> || glaze_object_t<M>)) {
+            // A custom equality operator may ignore serialized fields. Compare
+            // direct members only, without invoking user accessors.
+            if constexpr (reflectable<M>) {
+               auto members = to_tie(value);
+               auto defaults = to_tie(initial);
+               return [&]<size_t... I>(std::index_sequence<I...>) {
+                  return (same_record_value<Opts>(get<I>(members), get<I>(defaults)) && ...);
+               }(std::make_index_sequence<reflect<M>::size>{});
+            }
+            else {
+               return [&]<size_t... I>(std::index_sequence<I...>) {
+                  if constexpr ((std::is_member_object_pointer_v<
+                                    std::remove_cvref_t<decltype(get<I>(reflect<M>::values))>> && ...)) {
+                     return (same_record_value<Opts>(value.*get<I>(reflect<M>::values),
+                                                     initial.*get<I>(reflect<M>::values)) && ...);
+                  }
+                  return false;
+               }(std::make_index_sequence<reflect<M>::size>{});
+            }
+         }
+         return false;
+      }
+
+      template <auto Opts, class T, size_t I>
       GLZ_ALWAYS_INLINE bool matches_record_default(const auto& member)
       {
-         using M = field_t<T, I>;
-         constexpr bool scalar = std::integral<M> || std::is_enum_v<M> || basic_string_t<M> || string_view_t<M>;
-         // Do not instantiate container equality or walk its elements. An
-         // explicitly cleared non-empty default must be emitted.
-         if constexpr (scalar || (range<M> && has_empty<M> && !has_value_method<M>)) {
-            auto equal = [&](const auto& initial) {
-               if constexpr (scalar) {
-                  return member == initial;
-               }
-               else {
-                  return member.empty() && initial.empty();
-               }
-            };
-            if constexpr (reflectable<T>) {
-               return equal(get<I>(to_tie(record_defaults<T>())));
-            }
-            else if constexpr (std::is_member_object_pointer_v<
-                                  std::remove_cvref_t<decltype(get<I>(reflect<T>::values))>>) {
-               return equal(record_defaults<T>().*get<I>(reflect<T>::values));
-            }
+         if constexpr (reflectable<T>) {
+            return same_record_value<Opts>(member, get<I>(to_tie(record_defaults<T>())));
+         }
+         else if constexpr (std::is_member_object_pointer_v<
+                               std::remove_cvref_t<decltype(get<I>(reflect<T>::values))>>) {
+            return same_record_value<Opts>(member, record_defaults<T>().*get<I>(reflect<T>::values));
          }
          return false;
       }

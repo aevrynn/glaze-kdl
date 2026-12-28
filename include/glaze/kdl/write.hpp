@@ -308,7 +308,7 @@ namespace glz::kdl::detail
             if constexpr (!skipped_on_write<Opts, T, I>) {
                auto&& value = member<I>(source);
                if constexpr (omit_defaults_for<Opts, T>) {
-                  if (glz::detail::matches_record_default<T, I>(value)) return;
+                  if (glz::detail::matches_record_default<Opts, T, I>(value)) return;
                }
                field(get<I>(reflect<T>::keys), value);
             }

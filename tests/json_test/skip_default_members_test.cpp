@@ -76,6 +76,56 @@ suite skip_default_members_tests = [] {
       expect(changed && *changed == R"({"version":2,"config":{"on":false}})");
    };
 
+   "nested defaults require opt in for each record"_test = [] {
+      struct TLS
+      {
+         bool enabled = true;
+         std::string host = "local";
+         std::vector<std::string> protocols;
+         bool operator==(const TLS&) const = delete;
+      };
+      struct Endpoint
+      {
+         TLS tls;
+         NamedOptions settings;
+      };
+      struct Document
+      {
+         int id = 1;
+         Endpoint endpoint;
+         std::string name = "test";
+      };
+      constexpr auto opts = glz::opts_omit_defaults<Document, Endpoint, TLS, NamedOptions>{};
+      auto encoded = glz::write<opts>(Document{});
+      expect(encoded && *encoded == "{}");
+      Document value{2, {{false, "", {}}, {true, 0}}, "changed"};
+      encoded = glz::write<opts>(value);
+      expect(encoded && *encoded == R"({"id":2,"endpoint":{"tls":{"enabled":false,"host":""},"settings":{"limit":0}},"name":"changed"})");
+      Document restored{};
+      expect(encoded && !glz::read_json(restored, *encoded));
+      expect(!restored.endpoint.tls.enabled && restored.endpoint.tls.host.empty() && restored.endpoint.settings.count == 0);
+      constexpr auto partial = glz::opts_omit_defaults<Endpoint, TLS>{};
+      auto kept = glz::write<partial>(Endpoint{});
+      expect(kept && *kept == R"({"settings":{"on":true,"limit":5}})");
+      constexpr auto nested = glz::opts_omit_defaults<Endpoint, TLS, NamedOptions>{};
+      auto array = glz::write<nested>(std::vector<Endpoint>{{}, {}});
+      expect(array && *array == "[{},{}]");
+   };
+
+   "nested nonempty containers retain the original value or explicit clear"_test = [] {
+      struct Group
+      {
+         ConnectionOptions connection;
+      };
+      constexpr auto opts = glz::opts_omit_defaults<Group, ConnectionOptions>{};
+      auto value = glz::write<opts>(Group{});
+      expect(value && *value == R"({"connection":{"ports":[443]}})");
+      Group empty{};
+      empty.connection.ports.clear();
+      value = glz::write<opts>(empty);
+      expect(value && *value == R"({"connection":{"ports":[]}})");
+   };
+
    "omit defaults preserves null policy and JSON separators"_test = [] {
       struct Config
       {

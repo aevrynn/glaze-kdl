@@ -358,6 +358,8 @@ auto b = glz::write<kdl>(c);  // enabled #false and port 0 on separate lines
 
 The writer checks direct integral, enum, string and string-view members, including renamed fields bound to data member pointers. It skips an empty container only when its initial value is also empty. It does not traverse a nonempty container to compare its contents. Floating-point values and custom accessors retain their normal encoding. The existing `skip_null_members` option applies independently. Set it to `false` to send an explicit null when a nullable field starts engaged.
 
+When both the parent and child types are selected, the writer can omit an entire nested record when every direct member matches its initial value. This comparison uses reflected fields and data member pointers without calling a custom equality operator. An unselected child, a nonempty container or an unsupported member keeps its parent field in the output. Array positions are always preserved.
+
 Use types with deterministic defaults. The writer constructs one shared, read-only default object per selected type on first use. Initialize the reader with the same defaults and allow missing keys. Select a nested type only when every containing record initializes it consistently with `T{}`. If a field is required in your wire format, leave its containing type out of the list.
 
 ## Automatic Default Skipping with `skip_default_members`

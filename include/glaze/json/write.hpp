@@ -2667,11 +2667,11 @@ namespace glz
 
                      if constexpr (omit_defaults_for<Opts, T>) {
                         if constexpr (reflectable<T>) {
-                           if (detail::matches_record_default<T, I>(get<I>(t))) return;
+                           if (detail::matches_record_default<Opts, T, I>(get<I>(t))) return;
                         }
                         else if constexpr (std::is_member_object_pointer_v<
                                               std::remove_cvref_t<decltype(get<I>(reflect<T>::values))>>) {
-                           if (detail::matches_record_default<T, I>(value.*get<I>(reflect<T>::values))) return;
+                           if (detail::matches_record_default<Opts, T, I>(value.*get<I>(reflect<T>::values))) return;
                         }
                      }
                      else if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {

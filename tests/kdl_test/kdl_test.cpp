@@ -213,6 +213,26 @@ suite kdl_tests = [] {
       expect(!properties.note);
    };
 
+   "nested typed defaults omit the entire child node"_test = [] {
+      struct Settings
+      {
+         bool enabled = true;
+         int port = 443;
+      };
+      struct Service
+      {
+         Settings settings;
+      };
+      constexpr auto opts = glz::opts_omit_defaults<Service, Settings>{glz::opts{.format = glz::KDL}};
+      const auto defaults = glz::write<opts>(Service{});
+      expect(defaults && defaults->empty());
+      const auto changed = glz::write<opts>(Service{{false, 0}});
+      expect(changed && changed->find("settings") != std::string::npos);
+      Service result{};
+      expect(changed && !glz::read_kdl(result, *changed));
+      expect(!result.settings.enabled && result.settings.port == 0);
+   };
+
    "typed records omit only selected defaults"_test = [] {
       struct limits
       {
